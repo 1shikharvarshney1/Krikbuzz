@@ -56,7 +56,20 @@ export function createMatchesRouter({ onBall }) {
       const since =
         Number.isFinite(parsedSince) && parsedSince >= 0 ? Math.floor(parsedSince) : 0;
 
-      const balls = await Ball.find({ matchId, seq: { $gt: since } })
+      const filter = { matchId, seq: { $gt: since } };
+
+      // Optional filters so a new visitor can fetch only the current innings' balls
+      // while keeping the default ?since=<seq> contract unchanged.
+      if (req.query.loop !== undefined) {
+        const loop = Number(req.query.loop);
+        if (Number.isInteger(loop) && loop >= 1) filter.loop = loop;
+      }
+      if (req.query.innings !== undefined) {
+        const innings = Number(req.query.innings);
+        if (innings === 1 || innings === 2) filter.innings = innings;
+      }
+
+      const balls = await Ball.find(filter)
         .sort({ seq: 1 })
         .lean();
 

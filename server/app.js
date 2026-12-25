@@ -4,13 +4,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import authRouter from './routes/auth.js';
+import { createChatRouter } from './routes/chat.js';
 import healthRouter from './routes/health.js';
 import { createMatchesRouter } from './routes/matches.js';
+import predictionsRouter from './routes/predictions.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const clientDist = path.resolve(__dirname, '../client/dist');
 
-export function createApp({ onBall }) {
+export function createApp({ onBall, onChat }) {
   const app = express();
 
   app.use(cors());
@@ -19,6 +21,8 @@ export function createApp({ onBall }) {
   app.use('/api/health', healthRouter);
   app.use('/api/auth', authRouter);
   app.use('/api/matches', createMatchesRouter({ onBall }));
+  app.use('/api/matches/:id', predictionsRouter);
+  app.use('/api/matches/:id/chat', createChatRouter({ onChat }));
 
   // Serve built React app in production (Phase b adds client/dist).
   if (fs.existsSync(clientDist)) {
