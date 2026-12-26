@@ -12,7 +12,9 @@ const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
 // Simple cooldown after a 429 so we respect Groq free-tier limits cleanly.
 let rateLimitUntil = 0;
 
-// Placeholder commentary cache: outcomeKey -> template containing {batter} and {bowler}.
+// Placeholder commentary cache: outcomeKey -> { lines: string[], lastIndex: number }.
+// Up to 5 valid lines per outcome; rotated round-robin so the same line never repeats back-to-back.
+const MAX_CACHE_PER_OUTCOME = 5;
 const commentaryCache = new Map();
 const inFlightCommentary = new Set();
 
@@ -155,29 +157,199 @@ export function fillCommentaryPlaceholders(template, ball) {
   return template.replaceAll('{batter}', ball.batter).replaceAll('{bowler}', ball.bowler);
 }
 
-export function isValidCachedTemplate(line) {
+// Reject invented details we never store in ball data:
+// shot types/directions, fielding positions, delivery pace/type, free hits, distances, etc.
+const FORBIDDEN_DETAIL_PATTERNS = [
+  // Fielding positions
+  /\bsquare leg\b/i,
+  /\bfine leg\b/i,
+  /\bshort leg\b/i,
+  /\bleg slip\b/i,
+  /\bslip\b/i,
+  /\bgully\b/i,
+  /\bpoint\b/i,
+  /\bcovers?\b/i,
+  /\bmid[\s-]?off\b/i,
+  /\bmid[\s-]?on\b/i,
+  /\bmid[\s-]?wicket\b/i,
+  /\blong[\s-]?off\b/i,
+  /\blong[\s-]?on\b/i,
+  /\bthird man\b/i,
+  /\bcow corner\b/i,
+  /\bdeep\b/i,
+  /\bsilly\b/i,
+  /\bfielder\b/i,
+  /\bkeeper\b/i,
+  /\bwicket[\s-]?keeper\b/i,
+  // Shot types and directions
+  /\bnudg\w*/i,
+  /\bdriv\w*/i,
+  /\bpull\w*/i,
+  /\bhook\w*/i,
+  /\bsweep\w*/i,
+  /\bcut(s|ting)?\b/i,
+  /\bflick\w*/i,
+  /\bglanc\w*/i,
+  /\bloft\w*/i,
+  /\bslog\w*/i,
+  /\bpunch\w*/i,
+  /\bslash\w*/i,
+  /\bwhistl\w*/i,
+  /\bedg(e|es|ed|ing)\b/i,
+  /\bclip\w*/i,
+  /\bsmack\w*/i,
+  /\bdefend\w*/i,
+  /\boff[\s-]?side\b/i,
+  /\bleg[\s-]?side\b/i,
+  /\bon[\s-]?side\b/i,
+  /\bstraight down\b/i,
+  /\bdown the ground\b/i,
+  /\bthrough the gap\b/i,
+  /\bover the top\b/i,
+  /\binfield\b/i,
+  // Pace, delivery traits, invented rules/measurements
+  /\bfree hit\b/i,
+  /\byorker\b/i,
+  /\bbouncer\b/i,
+  /\bdoosra\b/i,
+  /\bgoogly\b/i,
+  /\binswinger\b/i,
+  /\boutswinger\b/i,
+  /\bslower\b/i,
+  /\bpace\b/i,
+  /\bswing\w*/i,
+  /\bseam\w*/i,
+  /\bspin\w*/i,
+  /\bturn(s|ed|ing)?\b/i,
+  /\bkm\/h\b/i,
+  /\bmph\b/i,
+  /\bmet(er|re)s?\b/i,
+  /\byards?\b/i,
+  /\bpads?\b/i,
+  /\bstumps?\b/i,
+];
+
+function contradictsOutcome(line, ball) {
+  const text = line.toLowerCase();
+  const isWicket = Boolean(ball.isWicket);
+  const extraType = ball.extraType || 'none';
+  const runsOffBat = ball.runsOffBat || 0;
+  const totalRuns =
+    ball.totalRuns !== undefined ? ball.totalRuns : runsOffBat + (ball.extras || 0);
+
+  // "boundary", "rope(s)", "fence" only valid on 4 or 6 off the bat (not singles, wides, dots, wickets).
+  const isBoundary = !isWicket && (runsOffBat === 4 || runsOffBat === 6);
+  if (!isBoundary && /\b(boundary|boundaries|rope|ropes|fence)\b/.test(text)) {
+    return true;
+  }
+
+  // "six" / "maximum" / "stands" only valid on a 6.
+  if (runsOffBat !== 6 && /\b(six|maximum|stands|crowd)\b/.test(text)) {
+    return true;
+  }
+
+  // "four" only valid on a 4.
+  if (runsOffBat !== 4 && /\bfour\b/.test(text)) {
+    return true;
+  }
+
+  // "single" only valid on 1 run off the bat with no extras.
+  if (!(extraType === 'none' && runsOffBat === 1) && /\bsingle\b/.test(text)) {
+    return true;
+  }
+
+  // "double" / "two runs" only valid on 2 runs off the bat with no extras.
+  if (!(extraType === 'none' && runsOffBat === 2) && /\b(double|couple|two runs)\b/.test(text)) {
+    return true;
+  }
+
+  // "triple" / "three runs" only valid on 3 runs off the bat with no extras.
+  if (!(extraType === 'none' && runsOffBat === 3) && /\b(triple|three runs)\b/.test(text)) {
+    return true;
+  }
+
+  // "dot" / "no run(s)" / "scoreless" / "nothing scored" strictly forbidden when ANY run is scored
+  // (including wides, no-balls, byes, legbyes!).
+  const isTrueDot = !isWicket && extraType === 'none' && totalRuns === 0;
+  if (
+    !isTrueDot &&
+    /\b(dot ball|dot|no run|no runs|scoreless|nothing scored|zero runs|unscored|without scoring)\b/.test(
+      text
+    )
+  ) {
+    return true;
+  }
+
+  // Wicket words only valid on an actual wicket.
+  if (
+    !isWicket &&
+    /\b(wicket|out|dismissed|departs|gone|breakthrough|walks back|strikes)\b/.test(text)
+  ) {
+    return true;
+  }
+
+  // Extra type words must match the actual extra.
+  if (extraType !== 'wide' && /\bwide\b/.test(text)) return true;
+  if (extraType !== 'noball' && /\bno[\s-]?ball\b/.test(text)) return true;
+  if (extraType !== 'legbye' && /\bleg[\s-]?bye\b/.test(text)) return true;
+  if (extraType !== 'bye' && /\bbye\b/.test(text) && !/\bleg[\s-]?bye\b/.test(text)) return true;
+
+  return false;
+}
+
+export function isValidCachedTemplate(line, ball = null) {
   if (!line || typeof line !== 'string') return false;
   const trimmed = line.trim();
-  if (!trimmed || trimmed.length > 180) return false;
+  if (!trimmed || trimmed.length > 160) return false;
   if (trimmed.includes('\n')) return false;
   // Must keep placeholders so a reused line never names the wrong player.
   if (!trimmed.includes('{batter}') || !trimmed.includes('{bowler}')) return false;
   // Reject any digit so a cached line can never invent a number.
   if (/\d/.test(trimmed)) return false;
+  // Reject invented shot types, directions, fielding positions, pace, free hits, etc.
+  if (FORBIDDEN_DETAIL_PATTERNS.some((re) => re.test(trimmed))) return false;
+  // Reject lines that contradict the actual ball outcome.
+  if (ball && contradictsOutcome(trimmed, ball)) return false;
   return true;
+}
+
+function pickRotatedLine(pool, ball) {
+  if (!pool || pool.lines.length === 0) return null;
+  const nextIndex =
+    pool.lines.length === 1 ? 0 : (pool.lastIndex + 1) % pool.lines.length;
+  pool.lastIndex = nextIndex;
+  return fillCommentaryPlaceholders(pool.lines[nextIndex], ball);
+}
+
+function parseCommentaryArray(content) {
+  const jsonMatch = content.match(/\[[\s\S]*\]/);
+  if (jsonMatch) {
+    try {
+      const arr = JSON.parse(jsonMatch[0]);
+      if (Array.isArray(arr)) {
+        return arr.map((item) => String(item || '').replace(/^["']|["']$/g, '').trim());
+      }
+    } catch {
+      // Fall through to single-line handling.
+    }
+  }
+  return [content.replace(/^["']|["']$/g, '').trim()];
 }
 
 /**
  * 2) Non-blocking commentary generator:
- * Uses cached placeholder templates so reused lines never name the wrong player
- * or invent a number. Returns { commentary, source } or null if no upgrade needed.
+ * Fetches up to 5 strict, outcome-only placeholder templates in ONE Groq call per outcome
+ * to respect rate limits. Validates every line against invented details and contradictions,
+ * rotates round-robin so the same line is never used twice in a row, and falls back cleanly
+ * to buildTemplateCommentary when lines are rejected or Groq fails.
  */
 export async function generateBallCommentary(ball) {
   const key = getCommentaryCacheKey(ball);
+  const existingPool = commentaryCache.get(key);
 
-  if (commentaryCache.has(key)) {
+  if (existingPool && existingPool.lines.length > 0) {
     return {
-      commentary: fillCommentaryPlaceholders(commentaryCache.get(key), ball),
+      commentary: pickRotatedLine(existingPool, ball),
       source: 'cache',
     };
   }
@@ -187,32 +359,55 @@ export async function generateBallCommentary(ball) {
     return { commentary: buildTemplateCommentary(ball), source: 'template' };
   }
 
+  const extraRuns = ball.extras || 0;
+  const batRuns = ball.runsOffBat || 0;
   const eventDesc = ball.isWicket
-    ? `Wicket (${ball.wicketType})`
-    : ball.extraType !== 'none'
-      ? `${ball.extraType} extra (${ball.runsOffBat} runs off the bat)`
-      : `${ball.runsOffBat} runs off the bat`;
+    ? `Wicket (${ball.wicketType}), zero runs scored`
+    : ball.extraType === 'noball'
+      ? `No-ball extra (one extra run awarded, plus ${batRuns} run(s) off the bat; total ${batRuns + extraRuns} run(s) scored)`
+      : ball.extraType === 'wide'
+        ? `Wide extra (${extraRuns} extra run awarded; total ${extraRuns} run(s) scored)`
+        : ball.extraType !== 'none'
+          ? `${ball.extraType} extra (${extraRuns} run(s) scored)`
+          : batRuns === 0
+            ? `Dot ball (zero runs scored)`
+            : `${batRuns} run(s) off the bat`;
 
   inFlightCommentary.add(key);
   try {
     const result = await callGroq({
       system: [
-        'Write ONE crisp, exciting cricket commentary sentence for this ball outcome.',
-        'You MUST use the exact literal placeholders {batter} and {bowler} instead of player names.',
-        'Do NOT include any digits or numbers (no speeds, distances, overs, scores, or run counts as digits).',
-        'Do NOT add quotes or extra lines.',
+        'Write 5 short, varied cricket commentary sentences for ONLY the given outcome.',
+        'Use ONLY the outcome and the exact literal placeholders {batter} and {bowler}.',
+        'STRICT RULES: Do NOT invent any shot type, shot direction, fielding position, delivery pace, free hit, distance, score, over, or other detail.',
+        'Do NOT include any digits or numbers.',
+        'Do NOT contradict the outcome (e.g., never mention "boundary" unless 4 or 6; never say "no runs" on a wide, no-ball, bye, legbye, or scoring ball).',
+        'Reply ONLY with a JSON array of 5 strings.',
       ].join(' '),
       user: `Outcome: ${eventDesc}`,
-      maxCompletionTokens: 300,
-      timeoutMs: 5000,
+      maxCompletionTokens: 500,
+      timeoutMs: 5500,
     });
 
     if (result.ok) {
-      const cleaned = result.content.replace(/^["']|["']$/g, '').trim();
-      if (isValidCachedTemplate(cleaned)) {
-        commentaryCache.set(key, cleaned);
+      const candidates = parseCommentaryArray(result.content);
+      const uniqueValid = [];
+      const seen = new Set();
+
+      for (const candidate of candidates) {
+        if (uniqueValid.length >= MAX_CACHE_PER_OUTCOME) break;
+        if (!isValidCachedTemplate(candidate, ball)) continue;
+        const norm = candidate.toLowerCase();
+        if (seen.has(norm)) continue;
+        seen.add(norm);
+        uniqueValid.push(candidate);
+      }
+
+      if (uniqueValid.length > 0) {
+        const pool = { lines: uniqueValid, lastIndex: -1 };
+        commentaryCache.set(key, pool);
         return {
-          commentary: fillCommentaryPlaceholders(cleaned, ball),
+          commentary: pickRotatedLine(pool, ball),
           source: 'groq',
         };
       }

@@ -303,25 +303,26 @@ export function buildTemplateCommentary(ball) {
     return `OUT! ${ball.batter} is ${ball.wicketType} off ${ball.bowler}.`;
   }
   if (ball.extraType === 'wide') {
-    return `Wide ball from ${ball.bowler} to ${ball.batter}.`;
+    return `Wide ball from ${ball.bowler} to ${ball.batter}. One extra added.`;
   }
   if (ball.extraType === 'noball') {
-    return `No-ball by ${ball.bowler}! ${ball.batter} takes ${ball.runsOffBat} off the bat.`;
+    const batNote = ball.runsOffBat > 0 ? ` ${ball.batter} also scores ${ball.runsOffBat} off the bat.` : '';
+    return `No-ball by ${ball.bowler} to ${ball.batter}. Extra run added.${batNote}`;
   }
   if (ball.extraType === 'bye') {
     return `Bye taken by ${ball.batter} off ${ball.bowler}.`;
   }
   if (ball.extraType === 'legbye') {
-    return `Leg bye off ${ball.batter}'s pads from ${ball.bowler}.`;
+    return `Leg bye scored by ${ball.batter} off ${ball.bowler}.`;
   }
   if (ball.runsOffBat === 6) {
-    return `SIX! ${ball.batter} launches ${ball.bowler} over the ropes.`;
+    return `SIX! ${ball.batter} scores a six off ${ball.bowler}.`;
   }
   if (ball.runsOffBat === 4) {
-    return `FOUR! ${ball.batter} drives ${ball.bowler} to the boundary.`;
+    return `FOUR! ${ball.batter} hits a boundary off ${ball.bowler}.`;
   }
   if (ball.runsOffBat === 0) {
-    return `Dot ball. ${ball.bowler} keeps ${ball.batter} quiet.`;
+    return `Dot ball. ${ball.bowler} keeps ${ball.batter} scoreless.`;
   }
   return `${ball.batter} scores ${ball.runsOffBat} run${ball.runsOffBat === 1 ? '' : 's'} off ${ball.bowler}.`;
 }

@@ -21,17 +21,108 @@ import {
   checkUnanswerableQuestion,
 } from '../server/services/stats.js';
 
-test('commentary cache enforces {batter}/{bowler} placeholders and blocks digits', () => {
-  assert.equal(isValidCachedTemplate('{batter} drives {bowler} cleanly through cover!'), true);
-  assert.equal(isValidCachedTemplate('Aarav drives Karthik for four!'), false); // missing placeholders
-  assert.equal(isValidCachedTemplate('{batter} hits {bowler} 90 meters!'), false); // contains digit
+test('commentary cache enforces {batter}/{bowler} placeholders, blocks digits, invented details, and contradictions', () => {
+  const singleBall = { runsOffBat: 1, extraType: 'none', extras: 0, totalRuns: 1, isWicket: false };
+  const fourBall = { runsOffBat: 4, extraType: 'none', extras: 0, totalRuns: 4, isWicket: false };
+  const noBallZeroBat = { runsOffBat: 0, extraType: 'noball', extras: 1, totalRuns: 1, isWicket: false };
+
+  // Valid strict outcome-only lines
+  assert.equal(isValidCachedTemplate('{batter} takes a single off {bowler}.', singleBall), true);
+  assert.equal(isValidCachedTemplate('{batter} hits a boundary off {bowler}!', fourBall), true);
   assert.equal(
-    fillCommentaryPlaceholders('{batter} smashes {bowler}!', {
+    isValidCachedTemplate('No-ball from {bowler} to {batter}, an extra run is added.', noBallZeroBat),
+    true
+  );
+
+  // Missing placeholders or digits
+  assert.equal(isValidCachedTemplate('Aarav hits a boundary off Karthik!', fourBall), false);
+  assert.equal(isValidCachedTemplate('{batter} hits {bowler} 90 meters!', fourBall), false);
+
+  // Exact real bad lines reported from live testing:
+  assert.equal(isValidCachedTemplate('{batter} nudges a single to the boundary off {bowler}.', singleBall), false);
+  assert.equal(isValidCachedTemplate('{batter} nudges a single to the boundary off {bowler}.', fourBall), false);
+  assert.equal(isValidCachedTemplate('{batter} whistles over square leg off {bowler}!', fourBall), false);
+  assert.equal(isValidCachedTemplate('No-ball from {bowler} to {batter}, no runs to be scored.', noBallZeroBat), false);
+
+  // Other invented details rejected
+  assert.equal(isValidCachedTemplate('{batter} scores off a free hit from {bowler}.', noBallZeroBat), false);
+  assert.equal(isValidCachedTemplate('{bowler} bowls a fast yorker to {batter}.', singleBall), false);
+  assert.equal(isValidCachedTemplate('{batter} drives {bowler} through cover!', fourBall), false);
+
+  assert.equal(
+    fillCommentaryPlaceholders('{batter} takes a single off {bowler}.', {
       batter: 'Rohan Kulkarni',
       bowler: 'Tarun Venkat',
     }),
-    'Rohan Kulkarni smashes Tarun Venkat!'
+    'Rohan Kulkarni takes a single off Tarun Venkat.'
   );
+});
+
+test('commentary pool caches up to 5 valid lines and rotates without repeating back-to-back', async () => {
+  resetAiCachesForTest();
+  const originalFetch = global.fetch;
+  const originalKey = config.groqApiKey;
+  config.groqApiKey = 'test-key';
+
+  let fetchCount = 0;
+  try {
+    global.fetch = async () => {
+      fetchCount += 1;
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify([
+                  '{batter} nudges a single to the boundary off {bowler}.', // bad: shot type + boundary on 1
+                  '{batter} whistles over square leg off {bowler}!', // bad: invented position
+                  '{batter} takes a single off {bowler}.', // valid 1
+                  '{batter} rotates the scoreboard with a single off {bowler}.', // valid 2
+                  '{batter} adds a single against {bowler}.', // valid 3
+                  '{batter} grabs one run from {bowler}.', // valid 4
+                  '{batter} picks up a single facing {bowler}.', // valid 5
+                  '{batter} extra sixth line off {bowler}.', // ignored (cap is 5)
+                ]),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    const ball = {
+      batter: 'BatterA',
+      bowler: 'BowlerB',
+      runsOffBat: 1,
+      extraType: 'none',
+      extras: 0,
+      totalRuns: 1,
+      isWicket: false,
+    };
+
+    const outputs = [];
+    for (let i = 0; i < 6; i += 1) {
+      const res = await generateBallCommentary(ball);
+      outputs.push(res.commentary);
+    }
+
+    assert.equal(fetchCount, 1); // Only 1 Groq call for the whole pool!
+    // Never repeats the same line twice in a row
+    for (let i = 1; i < outputs.length; i += 1) {
+      assert.notEqual(outputs[i], outputs[i - 1]);
+    }
+    // Rotates cleanly back to line 1 on the 6th call (pool capped at 5)
+    assert.equal(outputs[5], outputs[0]);
+    // Bad lines never appeared
+    for (const line of outputs) {
+      assert.doesNotMatch(line, /boundary|square leg|nudges|whistles/i);
+    }
+  } finally {
+    global.fetch = originalFetch;
+    config.groqApiKey = originalKey;
+    resetAiCachesForTest();
+  }
 });
 
 test('hasOnlyKnownNumbers catches hallucinated numbers', () => {
@@ -57,7 +148,7 @@ test('Groq requests use reasoning_effort=low and fall back cleanly on 429/error/
       seenBodies.push(JSON.parse(opts.body));
       return new Response(
         JSON.stringify({
-          choices: [{ message: { content: 'Cracking drive by {batter} off {bowler}!' } }],
+          choices: [{ message: { content: JSON.stringify(['Boundary scored by {batter} off {bowler}!']) } }],
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
@@ -68,10 +159,12 @@ test('Groq requests use reasoning_effort=low and fall back cleanly on 429/error/
       bowler: 'Karthik Subramanian',
       runsOffBat: 4,
       extraType: 'none',
+      extras: 0,
+      totalRuns: 4,
       isWicket: false,
     });
     assert.equal(c1.source, 'groq');
-    assert.equal(c1.commentary, 'Cracking drive by Aarav Patel off Karthik Subramanian!');
+    assert.equal(c1.commentary, 'Boundary scored by Aarav Patel off Karthik Subramanian!');
     assert.equal(seenBodies[0].model, 'openai/gpt-oss-20b');
     assert.equal(seenBodies[0].reasoning_effort, 'low');
     assert.ok(seenBodies[0].max_completion_tokens >= 256);
@@ -82,10 +175,12 @@ test('Groq requests use reasoning_effort=low and fall back cleanly on 429/error/
       bowler: 'Ashok Natarajan',
       runsOffBat: 4,
       extraType: 'none',
+      extras: 0,
+      totalRuns: 4,
       isWicket: false,
     });
     assert.equal(c2.source, 'cache');
-    assert.equal(c2.commentary, 'Cracking drive by Kabir Nair off Ashok Natarajan!');
+    assert.equal(c2.commentary, 'Boundary scored by Kabir Nair off Ashok Natarajan!');
     assert.equal(seenBodies.length, 1);
 
     // 2) Ask falls back when Groq invents a number
