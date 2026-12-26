@@ -151,11 +151,11 @@ test('contract: health, auth roles, admin simulate, balls replay, WS stream, and
   // 7) WS reconnect replays ball 2 & 3, then receives live ball 4 in order
   const wsMsgs = [];
   const ws = new WebSocket(`${wsBaseUrl}/ws?matchId=demo&since=1`);
+  ws.on('message', (raw) => wsMsgs.push(JSON.parse(raw.toString())));
   await new Promise((resolve, reject) => {
     ws.on('open', resolve);
     ws.on('error', reject);
   });
-  ws.on('message', (raw) => wsMsgs.push(JSON.parse(raw.toString())));
 
   await new Promise((resolve) => {
     const timer = setInterval(() => {

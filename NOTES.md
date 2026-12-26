@@ -43,4 +43,18 @@ A running log of real bugs hit while building **Krikbuzz Live** and how each was
 
 ## 7. Clock skew in `createdAt`-based latency measurement during live load test
 - **Symptom:** Running `loadtest/ws-loadtest.js` from Windows against `https://krikbuzz-live-4gbq.onrender.com` reported negative `createdAtToClientMs` (`-101 ms` p50) because the local clock lagged Render's server clock.
-- **Fix:** The load test now reports both `fanOutSpreadMs` (clock-skew-free spread from 1st client arrival to 50th client arrival: `4 ms` p50, `90 ms` p95/max) and `createdAtToClientMs_noteClockSkew` with an explicit caveat in `README.md`.
+- **Fix:** The load test now reports both `fanOutSpreadMs` (clock-skew-free spread from 1st client arrival to 50th client arrival) and `createdAtToClientMs_noteClockSkew` (plus `deliveriesOver1sRawCreatedAt` and `deliveriesOver1sSkewAdjusted`).
+
+## 8. First-ball delay caused by 50 concurrent MongoDB replay queries in `wsHub`
+- **Evidence (live Render URL before fix):** Connecting 50 simultaneous WS clients to `wss://krikbuzz-live-4gbq.onrender.com/ws?matchId=demo&since=4877` (replaying 1 ball, `seq=4878`) took:
+  - `openMs`: min `1057 ms`, p50 `1180 ms`, p95 `1348 ms`, max `1386 ms`
+  - `replayFromOpenMs`: min `230 ms`, p50 `1110 ms`, p95 `1909 ms`, **max `2946 ms`** (spread **`2716 ms`**)
+  - `totalMsFromStart`: min `1372 ms`, p50 `2317 ms`, p95 `3289 ms`, **max `4222 ms`**
+- **Root Cause:** Every connecting client ran its own `Ball.find({ matchId, seq: { $gt: since } })` query against MongoDB Atlas M0 simultaneously, so 50 clients stampeded Atlas on connect. Some clients remained stuck in `state = 'replaying'` past the 2.5s simulator tick, buffering the first live ball behind their DB query. Also, `wsHub.broadcast` called `JSON.stringify(msg)` once per client instead of once per ball.
+- **Fix (`server/services/wsHub.js`, `server/index.js`):**
+  1. Added a 500-ball per-match in-memory `recentBalls` ring buffer, pre-warmed on server startup from MongoDB. Clients connecting with a recent `since` skip MongoDB completely (0 DB queries, `< 2 ms`).
+  2. Coalesced concurrent DB replay promises keyed by `${matchId}:${since}` for older `since` values, and merged `recentBalls` + `entry.buffer` on flush (deduplicated by `seq > entry.lastSentSeq`) so late joiners sharing an in-flight DB promise never have a gap or duplicate.
+  3. Serialized every broadcast message **once** (`JSON.stringify`) before the room loop and cached `encoded` inside `recentBalls`.
+  4. Added replay timing log (`[wsHub] replay matchId=... since=... source=memory|db count=... ms=...`).
+  5. Deferred memory-path replay flush by `setImmediate` so clients attaching `on('message')` right after `open` don't miss instant replay frames (caught when `tests/api.contract.test.js` ran fast enough to drop balls `2` and `3`).
+  6. Added unit test in `tests/wsHub.test.js` verifying 20 clients hitting memory (`0` DB calls) and coalesced DB replay (`1` DB call) with zero gaps and zero duplicates.

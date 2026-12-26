@@ -4,7 +4,12 @@ import { config, validateConfig } from './config.js';
 import { connectDB, disconnectDB, seedAdmin } from './db.js';
 import { Ball } from './models/Ball.js';
 import { generateBallCommentary } from './services/ai.js';
-import { ensureDemoMatch, loadMissedBalls, startDemoSimulator } from './services/simulator.js';
+import {
+  ensureDemoMatch,
+  formatBallPayload,
+  loadMissedBalls,
+  startDemoSimulator,
+} from './services/simulator.js';
 import { scoreOverPredictions } from './services/predictions.js';
 import { createWsHub } from './services/wsHub.js';
 
@@ -63,6 +68,14 @@ async function start() {
   const app = createApp({ onBall, onChat });
   const server = http.createServer(app);
   wsHub = createWsHub({ server, loadMissedBalls });
+
+  // Warm the in-memory recent ball buffer so simultaneous connects right after
+  // startup/redeploy do not stampede MongoDB Atlas with identical replay queries.
+  const latestBalls = await Ball.find({ matchId: 'demo' })
+    .sort({ seq: -1 })
+    .limit(500)
+    .lean();
+  wsHub.seedRecentBalls('demo', latestBalls.reverse().map((b) => formatBallPayload(b)));
 
   const simulator = startDemoSimulator({
     intervalMs: config.simIntervalMs,
