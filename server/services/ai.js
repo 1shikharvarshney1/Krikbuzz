@@ -5,7 +5,7 @@
 //  3) Ask the Match phrasing (strictly grounded in code-computed facts JSON)
 
 import { config } from '../config.js';
-import { buildTemplateCommentary } from './cricket.js';
+import { buildTemplateCommentary, getTemplatePoolForBall } from './cricket.js';
 
 const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
 
@@ -404,6 +404,16 @@ export async function generateBallCommentary(ball) {
       }
 
       if (uniqueValid.length > 0) {
+        // Top up with accurate outcome-only templates if Groq returned fewer than 4 valid lines,
+        // so every outcome ALWAYS rotates through >= 4 distinct lines with zero extra Groq calls.
+        const fallbackPool = getTemplatePoolForBall(ball);
+        for (const tpl of fallbackPool) {
+          if (uniqueValid.length >= MAX_CACHE_PER_OUTCOME) break;
+          if (seen.has(tpl.toLowerCase())) continue;
+          seen.add(tpl.toLowerCase());
+          uniqueValid.push(tpl);
+        }
+
         const pool = { lines: uniqueValid, lastIndex: -1 };
         commentaryCache.set(key, pool);
         return {

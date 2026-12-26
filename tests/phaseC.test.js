@@ -16,10 +16,58 @@ import {
 } from '../server/services/ai.js';
 import { ensureDemoMatch, stepMatch } from '../server/services/simulator.js';
 import {
+  buildTemplateCommentary,
+  getTemplatePoolForBall,
+  resetTemplateRotationForTest,
+} from '../server/services/cricket.js';
+import {
   buildDeterministicAnswer,
   buildMatchFacts,
   checkUnanswerableQuestion,
 } from '../server/services/stats.js';
+
+test('every outcome has at least 4 accurate rotating template lines with no invented details', () => {
+  resetTemplateRotationForTest();
+  const outcomes = [
+    { batter: 'BatterA', bowler: 'BowlerB', runsOffBat: 0, extraType: 'none', extras: 0, totalRuns: 0, isWicket: false },
+    { batter: 'BatterA', bowler: 'BowlerB', runsOffBat: 1, extraType: 'none', extras: 0, totalRuns: 1, isWicket: false },
+    { batter: 'BatterA', bowler: 'BowlerB', runsOffBat: 2, extraType: 'none', extras: 0, totalRuns: 2, isWicket: false },
+    { batter: 'BatterA', bowler: 'BowlerB', runsOffBat: 3, extraType: 'none', extras: 0, totalRuns: 3, isWicket: false },
+    { batter: 'BatterA', bowler: 'BowlerB', runsOffBat: 4, extraType: 'none', extras: 0, totalRuns: 4, isWicket: false },
+    { batter: 'BatterA', bowler: 'BowlerB', runsOffBat: 6, extraType: 'none', extras: 0, totalRuns: 6, isWicket: false },
+    { batter: 'BatterA', bowler: 'BowlerB', runsOffBat: 0, extraType: 'wide', extras: 1, totalRuns: 1, isWicket: false },
+    { batter: 'BatterA', bowler: 'BowlerB', runsOffBat: 0, extraType: 'noball', extras: 1, totalRuns: 1, isWicket: false },
+    { batter: 'BatterA', bowler: 'BowlerB', runsOffBat: 4, extraType: 'noball', extras: 1, totalRuns: 5, isWicket: false },
+    { batter: 'BatterA', bowler: 'BowlerB', runsOffBat: 0, extraType: 'bye', extras: 1, totalRuns: 1, isWicket: false },
+    { batter: 'BatterA', bowler: 'BowlerB', runsOffBat: 0, extraType: 'legbye', extras: 1, totalRuns: 1, isWicket: false },
+    { batter: 'BatterA', bowler: 'BowlerB', runsOffBat: 0, extraType: 'none', extras: 0, totalRuns: 0, isWicket: true, wicketType: 'bowled' },
+    { batter: 'BatterA', bowler: 'BowlerB', runsOffBat: 0, extraType: 'none', extras: 0, totalRuns: 0, isWicket: true, wicketType: 'caught' },
+    { batter: 'BatterA', bowler: 'BowlerB', runsOffBat: 0, extraType: 'none', extras: 0, totalRuns: 0, isWicket: true, wicketType: 'lbw' },
+    { batter: 'BatterA', bowler: 'BowlerB', runsOffBat: 0, extraType: 'none', extras: 0, totalRuns: 0, isWicket: true, wicketType: 'run out' },
+  ];
+
+  for (const ball of outcomes) {
+    const rawPool = getTemplatePoolForBall(ball);
+    assert.ok(rawPool.length >= 4, `Expected >= 4 lines for ${JSON.stringify(ball)}`);
+    assert.equal(new Set(rawPool).size, rawPool.length, 'Template lines must be unique');
+
+    for (const tpl of rawPool) {
+      assert.equal(
+        isValidCachedTemplate(tpl, ball),
+        true,
+        `Template failed strict validator: "${tpl}" for ${JSON.stringify(ball)}`
+      );
+    }
+
+    const rotated = [];
+    for (let i = 0; i < 6; i += 1) {
+      rotated.push(buildTemplateCommentary(ball));
+    }
+    for (let i = 1; i < rotated.length; i += 1) {
+      assert.notEqual(rotated[i], rotated[i - 1], `Repeated line back-to-back: "${rotated[i]}"`);
+    }
+  }
+});
 
 test('commentary cache enforces {batter}/{bowler} placeholders, blocks digits, invented details, and contradictions', () => {
   const singleBall = { runsOffBat: 1, extraType: 'none', extras: 0, totalRuns: 1, isWicket: false };
@@ -170,6 +218,7 @@ test('Groq requests use reasoning_effort=low and fall back cleanly on 429/error/
     assert.ok(seenBodies[0].max_completion_tokens >= 256);
 
     // Second ball with different players reuses cache with swapped names (0 extra Groq calls!)
+    // and rotates to a DIFFERENT line than c1 (topped up with accurate templates).
     const c2 = await generateBallCommentary({
       batter: 'Kabir Nair',
       bowler: 'Ashok Natarajan',
@@ -180,7 +229,9 @@ test('Groq requests use reasoning_effort=low and fall back cleanly on 429/error/
       isWicket: false,
     });
     assert.equal(c2.source, 'cache');
-    assert.equal(c2.commentary, 'Boundary scored by Kabir Nair off Ashok Natarajan!');
+    assert.match(c2.commentary, /Kabir Nair/);
+    assert.match(c2.commentary, /Ashok Natarajan/);
+    assert.notEqual(c2.commentary, c1.commentary);
     assert.equal(seenBodies.length, 1);
 
     // 2) Ask falls back when Groq invents a number
