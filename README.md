@@ -127,9 +127,9 @@ All AI code lives in a single file (`server/services/ai.js`) using Groq's OpenAI
   - React (Vite) mobile-first frontend (`client/src/*`), including scoreboard, ball feed, scorecard tables, predictions, leaderboard, chat, Ask the Match, auth modal, and WS reconnect/network-drop hook.
   - Automated unit/contract tests (`tests/*.test.js`), 50-client WS load test (`loadtest/ws-loadtest.js`), Render config (`render.yaml`), and docs (`README.md`, `ARCHITECTURE.md`, `NOTES.md`).
 - **What was actually checked in this repo/session:**
-  - `npm test`: `16/16` passing tests using `mongodb-memory-server` and mocked `fetch` (covering auth roles, `simulate` permissions, `balls` replay, WS replay-before-live, TTL & unique indexes, strike rotation/scorecard, prediction lock after a wide, chat `422`/`429`, 4 Ask questions, commentary validator for the 3 real bad lines, and 4+ rotating template lines across all 15 outcomes).
+  - `npm test`: `17/17` passing tests using `mongodb-memory-server` and mocked `fetch` (covering auth roles, `simulate` permissions, `balls` replay, WS replay-before-live, 20-client memory replay with `0` DB calls, coalesced DB replay with `1` DB call, TTL & unique indexes, strike rotation/scorecard, prediction lock after a wide, chat `422`/`429`, 4 Ask questions, commentary validator for the 3 real bad lines, and 4+ rotating template lines across all 15 outcomes).
   - `npm --prefix client run build`: production Vite build succeeded.
-  - Live WebSocket load tests (`loadtest/ws-loadtest.js`) against `https://krikbuzz-live-4gbq.onrender.com`: two 25s runs and three 60s runs (all real outputs recorded below).
+  - Live WebSocket load tests (`loadtest/ws-loadtest.js`) and 50-client 1-ball replay benchmarks against `https://krikbuzz-live-4gbq.onrender.com` before and after commit `e367e38` (all real outputs recorded below).
   - Items **not** verified here are listed explicitly under *Explicitly Untested in This Environment*.
 - **Real bugs caught and fixed (see `NOTES.md` for full details):**
   1. Deprecated Groq model `llama-3.1-8b-instant` replaced with `openai/gpt-oss-20b` (`reasoning_effort: "low"` + higher `max_completion_tokens`).
@@ -139,33 +139,48 @@ All AI code lives in a single file (`server/services/ai.js`) using Groq's OpenAI
   5. Repeated commentary lines when Groq returned fewer than 4 valid lines — fixed with 4+ rotating outcome-only template lines per outcome topped up into each pool with zero extra Groq calls.
   6. Automated `390×844` Chrome check blocked because `DevToolsActivePort` was unavailable on this machine (still open).
   7. Clock skew between local test machine and Render made `createdAtToClientMs` negative — added `fanOutSpreadMs` and skew-adjusted over-1s counts.
+  8. First-ball delay under 50 concurrent connects caused by 50 simultaneous MongoDB Atlas replay queries in `wsHub` — fixed in `e367e38` with a 500-ball in-memory ring buffer, startup warm-up, coalesced DB replay promises, single `JSON.stringify` per broadcast, and `setImmediate` on the fast memory path.
 
 ---
 
 ## Real Load Test Results (Live Render URL)
 
-Executed via `node loadtest/ws-loadtest.js https://krikbuzz-live-4gbq.onrender.com`.
+Executed against `https://krikbuzz-live-4gbq.onrender.com`.
 
-### 60-Second Investigation — 3 Consecutive Runs (No Server Code Changed)
+### 50-Client 1-Ball Replay Benchmark — Before vs After `e367e38`
+
+| Metric (50 simultaneous clients, 1-ball replay) | Before (`c0642cf`) | After (`e367e38`) |
+| --- | --- | --- |
+| Target ball | `since=4877` → `seq=4878` | `since=5084` → `seq=5085` |
+| Clients received ball | `50 / 50` | `50 / 50` |
+| `openMs` (min / p50 / p95 / max) | `1057 / 1180 / 1348 / 1386 ms` | `1079 / 1177 / 1232 / 1265 ms` |
+| **`replayFromOpenMs` (min / p50 / p95 / max)** | `230 / 1110 / 1909 / 2946 ms` | **`0 / 0 / 1 / 37 ms`** |
+| **`spreadOfReplayFromOpenMs`** | `2716 ms` | **`37 ms`** |
+| `totalMsFromStart` (min / p50 / p95 / max) | `1372 / 2317 / 3289 / 4222 ms` | `1105 / 1206 / 1271 / 1304 ms` |
+
+### 60-Second Load Tests — After `e367e38` (3 Consecutive Runs)
 
 | Run | Timestamp (UTC) | Balls | Deliveries | Missed / Dup / OOO | Spread p50 / p95 / max | Spread > 1s | Raw `createdAt` > 1s | Skew-adj > 1s |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | `2026-12-26T07:01:04.247Z` | 24 (`4441..4464`) | 1200 | `0 / 0 / 0` | `32 / 215 / 310 ms` | `0` (`0` balls) | `0` | `0` |
-| 2 | `2026-12-26T07:02:13.312Z` | 25 (`4468..4492`) | 1250 | `0 / 0 / 0` | `35 / 307 / 522 ms` | `0` (`0` balls) | `2` | `5` |
-| 3 | `2026-12-26T07:03:38.670Z` | 25 (`4502..4526`) | 1250 | `0 / 0 / 0` | `27 / 40 / 1352 ms` | `4` (`1` ball) | `4` | `4` |
+| 1 | `2026-12-26T07:27:10.737Z` | 24 (`5089..5112`) | 1200 | `0 / 0 / 0` | **`18 / 51 / 55 ms`** | **`0`** | **`0`** | **`0`** |
+| 2 | `2026-12-26T07:28:18.509Z` | 25 (`5116..5140`) | 1250 | `0 / 0 / 0` | **`20 / 56 / 58 ms`** | **`0`** | **`0`** | **`0`** |
+| 3 | `2026-12-26T07:29:25.987Z` | 25 (`5143..5167`) | 1250 | `0 / 0 / 0` | **`37 / 56 / 60 ms`** | **`0`** | **`0`** | **`0`** |
 
-**Totals across 3 runs:** `74` balls, `3,700 / 3,700` deliveries (`0` missed, `0` duplicates, `0` out-of-order, `0` gaps), `50/50` clients connected with `0` errors in every run.
+- **Totals after fix:** `74` balls, `3,700 / 3,700` deliveries, **`0` missed**, **`0` duplicates**, **`0` out-of-order**, **`0` gaps**, **`0` deliveries > 1 s** across all metrics (`fromFirstClient`, raw `createdAt`, and skew-adjusted `createdAt`).
+- **Max fan-out spread across all 74 balls:** **`60 ms`**.
+- **Raw `createdAtToClientMs` ranges (note clock skew):** Run 1 `-175..-87 ms` (p50 `-132`), Run 2 `-177..-71 ms` (p50 `-137`), Run 3 `-179..-87 ms` (p50 `-149`).
 
-**Evidence observed:**
-- Run 1 crossed an innings break (`startSeq: 4440`, `20.0 ov`) with **`0` deliveries > 1 s** and max spread **`310 ms`**.
-- Run 2 had tight fan-out spread (max **`522 ms`**, `0` deliveries > 1 s from first client), yet `createdAtToClientMs` reached **`1059 ms`** (`2` raw / `5` skew-adjusted > 1 s). In `server/services/simulator.js`, `Ball.create()` stamps `createdAt` before the MongoDB Atlas write round-trip completes, so an Atlas write pause inflates `createdAtToClientMs` even when WS fan-out itself is fast.
-- Run 3 had one spike over 1 s spread on the **very first ball (`seq 4502`, over `9.4`, normal delivery — no wicket, no extra, not end of over)** right after opening 50 simultaneous WSS connections: `p50LagMs = 507 ms`, `p95LagMs = 1328 ms`, `maxLagMs = 1352 ms`, with 4 clients (`#2, #5, #31, #28`) clustered at `1325–1352 ms`. Every remaining ball (`4503..4526`) had tight spread (`p50 = 27 ms`, `p95 = 40 ms`).
-- No client ID was repeatedly slow across runs (`repeatSlowClients` had count `1` each).
-- Code observation (not yet changed): `server/services/wsHub.js` calls `JSON.stringify(msg)` once per client for `type: "ball"` instead of once per broadcast, which is minor CPU at 50 clients (not the cause of a 1.3s stepped delay).
+### 60-Second Load Tests — Before `e367e38` (3 Consecutive Runs)
 
-### Earlier 25-Second Runs
+| Run | Timestamp (UTC) | Balls | Deliveries | Missed / Dup / OOO | Spread p50 / p95 / max | Spread > 1s | Raw `createdAt` > 1s | Skew-adj > 1s |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | `2026-12-26T07:01:04.247Z` | 24 (`4441..4464`) | 1200 | `0 / 0 / 0` | `32 / 215 / 310 ms` | `0` | `0` | `0` |
+| 2 | `2026-12-26T07:02:13.312Z` | 25 (`4468..4492`) | 1250 | `0 / 0 / 0` | `35 / 307 / 522 ms` | `0` | `2` | `5` |
+| 3 | `2026-12-26T07:03:38.670Z` | 25 (`4502..4526`) | 1250 | `0 / 0 / 0` | `27 / 40 / 1352 ms` | `4` (`1` ball, `seq 4502`) | `4` | `4` |
 
-- `2026-12-26T06:38:10.932Z` (after redeploy): `50/50` connected, `11` balls (`3904..3914`), `550/550` deliveries (`0` missed, `0` dup, `0` OOO), spread **p50 `27 ms` / p95 `2437 ms` / max `2437 ms`**, `createdAtToClientMs` **p50 `-143 ms` / p95 `1578 ms` / max `3065 ms`**.
+### Earlier 25-Second Runs (Before `e367e38`)
+
+- `2026-12-26T06:38:10.932Z`: `50/50` connected, `11` balls (`3904..3914`), `550/550` deliveries (`0` missed, `0` dup, `0` OOO), spread **p50 `27 ms` / p95 `2437 ms` / max `2437 ms`**, `createdAtToClientMs` **p50 `-143 ms` / p95 `1578 ms` / max `3065 ms`**.
 - `2026-12-26T06:31:50.253Z`: `50/50` connected, `10` balls (`3752..3761`; `3762` bowled during closing snapshot), `500/500` deliveries (`0` missed, `0` dup, `0` OOO), spread **p50 `4 ms` / p95 `90 ms` / max `90 ms`**, `createdAtToClientMs` **p50 `-101 ms` / p95 `-51 ms` / max `-47 ms`**.
 
-*Caveat:* All `createdAtToClientMs` values show clock skew (negative minimums `-135 ms` to `-143 ms`) because the local test machine's clock lags Render's server clock.
+*Caveat:* All `createdAtToClientMs` values show clock skew (negative minimums `-135 ms` to `-179 ms`) because the local test machine's clock lags Render's server clock.

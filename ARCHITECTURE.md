@@ -77,10 +77,11 @@ flowchart LR
 - **Why:** Keeps storage strictly bounded inside MongoDB Atlas M0's free 512 MB limit even while `"demo"` runs forever (at 1 ball every 2.5s = ~34,560 balls/day).
 - **Trade-off:** Clients disconnected for more than 24 hours cannot replay balls older than 24 hours, and historical loops expire automatically. `Match.lastSeq` is stored separately on the `Match` document so sequence numbers stay strictly monotonic forever.
 
-### 2. Zero-Gap, Zero-Duplicate WebSocket Replay
-- On `WS /ws?matchId=<id>&since=<seq>`, the client enters `state = 'replaying'`.
-- Live broadcasts arriving during the MongoDB replay query are buffered in `entry.buffer`.
-- Once missed balls from MongoDB are sent in ascending `seq` order, buffered balls are sorted, deduplicated via `seq > entry.lastSentSeq`, flushed, and `entry.state` flips to `'live'` synchronously (no `await` between flush and flip).
+### 2. Zero-Gap, Zero-Duplicate WebSocket Replay & Broadcast
+- `wsHub` pre-serializes every broadcast message **once** (`JSON.stringify`) before sending to the room, and maintains a **500-ball per-match in-memory ring buffer (`recentBalls`)** storing `{ seq, msg, encoded }` (pre-warmed from MongoDB on server startup in `server/index.js`).
+- **Fast path (recent `since`):** If `since >= recent[0].seq`, missed balls are served straight from `recentBalls` with **0 MongoDB Atlas queries** (preventing a replay stampede when many clients connect at once). Flush is deferred by `setImmediate` so clients attaching `on('message')` right after `open` don't miss instant frames; any live balls arriving during that turn are buffered and merged strictly by `seq > entry.lastSentSeq` before flipping `state` to `'live'`.
+- **Cold path (older `since`):** Concurrent DB replay queries for the same `(matchId, since)` key are **coalesced** onto one in-flight promise (`inFlightReplays`). When it resolves, `wsHub` merges `missedBalls` (from MongoDB) + `recentBalls` (covers late joiners sharing a promise started before a live ball arrived) + `entry.buffer`, deduplicates via `seq > entry.lastSentSeq`, sorts ascending, and flips `entry.state` to `'live'` synchronously (no `await` between flush and flip).
+- Each replay logs `[wsHub] replay matchId=... since=... source=memory|db count=... ms=...`.
 - New UI visitors load only the **current innings' balls** over HTTP (`?since=0&loop=&innings=`) and connect the WebSocket from `latestSeq` (not `0`), avoiding needless replay overhead.
 
 ### 3. Single-File Grounded AI with Deterministic Fallbacks
@@ -101,8 +102,8 @@ In roughly the order they would fail on the current single-server free-tier setu
    - 100,000 fans reconnecting after a hiccup would hammer `Ball.find({ seq: { $gt: since } })`, `GET /api/matches`, and leaderboard aggregations all at once.
    - *Fix:* Cache recent balls & match state in Redis (hot replay buffer), precompute/cache the leaderboard on over end, and upgrade DB / add read replicas.
 3. **In-memory state not shared across multiple instances**
-   - `rateLimit.js` (per-user chat limit), `commentaryCache`, and `simulator.js` promise locks live in process memory. Running 2+ server replicas would duplicate the simulator, double-rate-limit inconsistently, and miss cached commentary.
-   - *Fix:* Move simulator to a single dedicated worker process, move rate limiting to Redis (`INCR` + `EXPIRE`), and store shared caches in Redis.
+   - `rateLimit.js` (per-user chat limit), `commentaryCache`, `wsHub`'s `recentBalls` / `inFlightReplays`, and `simulator.js` promise locks live in process memory. Running 2+ server replicas would duplicate the simulator, double-rate-limit inconsistently, and maintain divergent replay caches.
+   - *Fix:* Move simulator to a single dedicated worker process, move rate limiting to Redis (`INCR` + `EXPIRE`), and store shared hot-replay/commentary caches in Redis.
 4. **Groq free-tier rate limits (RPM/TPM)**
    - Live chat at 100,000 fans would instantly saturate Groq moderation limits and trigger 60s cooldowns (falling back to word list).
    - *Fix:* Dedicated moderation service/batching, paid LLM tier or self-hosted small classifier, and pre-baked commentary pools.
