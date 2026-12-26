@@ -2,6 +2,8 @@ import http from 'node:http';
 import { createApp } from './app.js';
 import { config, validateConfig } from './config.js';
 import { connectDB, disconnectDB, seedAdmin } from './db.js';
+import { Ball } from './models/Ball.js';
+import { generateBallCommentary } from './services/ai.js';
 import { ensureDemoMatch, loadMissedBalls, startDemoSimulator } from './services/simulator.js';
 import { scoreOverPredictions } from './services/predictions.js';
 import { createWsHub } from './services/wsHub.js';
@@ -14,10 +16,30 @@ async function start() {
 
   let wsHub = null;
   const onBall = (matchId, ballPayload, context) => {
-    // 1) Broadcast ball immediately (never delayed by scoring or AI).
+    // 1) Broadcast ball immediately (never delayed by AI or scoring).
     wsHub?.broadcast(matchId, ballPayload);
 
-    // 2) Score predictions when an over completes or an innings ends early.
+    // 2) Generate/reuse cached 1-line AI commentary asynchronously.
+    //    Sent as type "commentary" with the ball's seq — NEVER as another "ball".
+    generateBallCommentary(ballPayload)
+      .then(async (result) => {
+        if (!result || !result.commentary || result.commentary === ballPayload.commentary) {
+          return;
+        }
+        await Ball.updateOne(
+          { matchId, seq: ballPayload.seq },
+          { $set: { commentary: result.commentary } }
+        );
+        wsHub?.broadcast(matchId, {
+          type: 'commentary',
+          matchId,
+          seq: ballPayload.seq,
+          commentary: result.commentary,
+        });
+      })
+      .catch((err) => console.error('[ai/commentary] failed:', err.message));
+
+    // 3) Score predictions when an over completes or an innings ends early.
     if (context?.overEnded || context?.inningsComplete) {
       scoreOverPredictions({
         matchId,

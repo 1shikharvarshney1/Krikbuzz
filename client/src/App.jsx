@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiRequest, clearAuth, getStoredAuth, saveAuth } from './api.js';
+import AskMatch from './components/AskMatch.jsx';
 import AuthModal from './components/AuthModal.jsx';
 import BallFeed from './components/BallFeed.jsx';
 import Chat from './components/Chat.jsx';
@@ -17,6 +18,7 @@ const TABS = [
   { id: 'predict', label: 'Predict' },
   { id: 'leaderboard', label: 'Leaders' },
   { id: 'chat', label: 'Chat' },
+  { id: 'ask', label: 'Ask' },
 ];
 
 export default function App() {
@@ -305,6 +307,13 @@ export default function App() {
               messages={chatMessages}
               loading={chatLoading}
               error={chatError}
+              onOpenAuth={() => setAuthModalOpen(true)}
+            />
+          )}
+          {activeTab === 'ask' && (
+            <AskMatch
+              matchId={MATCH_ID}
+              token={auth.token}
               onOpenAuth={() => setAuthModalOpen(true)}
             />
           )}

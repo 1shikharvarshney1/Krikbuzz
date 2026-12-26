@@ -657,6 +657,57 @@ button:disabled {
   color: var(--text);
 }
 
+/* Ask the Match */
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip-btn {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: #cbd5e1;
+  font-size: 0.78rem;
+  padding: 6px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.chip-btn:hover:not(:disabled) {
+  border-color: var(--info);
+  color: var(--text);
+}
+
+.qa-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.qa-item {
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.qa-q {
+  font-size: 0.8rem;
+  color: var(--info);
+  font-weight: 600;
+}
+
+.qa-a {
+  font-size: 0.88rem;
+  line-height: 1.4;
+}
+
 /* Feedback & modal */
 .inline-error {
   margin: 0;

@@ -3,6 +3,7 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import askRouter from './routes/ask.js';
 import authRouter from './routes/auth.js';
 import { createChatRouter } from './routes/chat.js';
 import healthRouter from './routes/health.js';
@@ -23,6 +24,7 @@ export function createApp({ onBall, onChat }) {
   app.use('/api/matches', createMatchesRouter({ onBall }));
   app.use('/api/matches/:id', predictionsRouter);
   app.use('/api/matches/:id/chat', createChatRouter({ onChat }));
+  app.use('/api/matches/:id/ask', askRouter);
 
   // Serve built React app in production (Phase b adds client/dist).
   if (fs.existsSync(clientDist)) {
