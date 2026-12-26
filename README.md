@@ -100,12 +100,11 @@ Render's free web service spins down after ~15 minutes without inbound HTTP traf
 | Realtime chat + 429 rate limit + 422 moderation | Done & tested | Word-list + Groq Hinglish moderation before save/broadcast |
 | Non-blocking AI commentary (4+ rotating lines/outcome) | Done & tested | Placeholders only, strict outcome validator, template-first + `type: "commentary"` update |
 | Ask the Match (stats in code, AI phrasing) | Done & tested | Refuses predictions & unstored fields; blocks invented numbers |
-| Voice Ask the Match (Web Speech API) | Built (untested) | Mic button in Ask tab; hidden if unsupported; handles denied mic permission — verify manually in Chrome/Edge |
+| Voice Ask the Match (Web Speech API) | Tested manually | Mic button in Ask tab; hidden if unsupported (denied mic permission / mobile device not explicitly tested) |
 | 24-hour TTL index on `balls` | Done & tested | Schema verified (`expireAfterSeconds: 86400`); `lastSeq` preserved |
 | Mobile-first UI + a11y basics | Built | Responsive CSS, `role="tablist"`, `aria-live`, keyboard Escape modal (**not** yet checked in live Chrome DevTools mobile viewport from this session — see *Untested*) |
 
 ### Explicitly Untested in This Environment
-- **Voice Ask the Match (Web Speech API):** Not tested automatically in this environment (requires a real browser microphone + permission prompt); verify manually in Chrome/Edge.
 - **Automated live Chrome mobile check (`390×844`):** The browser automation tool could not connect because Chrome remote debugging (`DevToolsActivePort`) was not enabled on this machine. Please verify in Chrome DevTools Device Toolbar (`390×844`) manually.
 - **Live Groq API replies inside `npm test`:** Automated tests mock `fetch` or run with `GROQ_API_KEY` empty to verify fallbacks deterministically; live Groq behavior depends on your API key/quota at runtime.
 - **24-hour TTL deletion wait:** The MongoDB TTL index definition (`expireAfterSeconds: 86400`) is verified in `tests/api.contract.test.js`, rather than waiting 24 real hours.
