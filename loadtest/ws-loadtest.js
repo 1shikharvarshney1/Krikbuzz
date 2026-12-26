@@ -1,8 +1,12 @@
 import { WebSocket } from 'ws';
 
-const BASE_URL = (process.argv[2] || process.env.LOADTEST_URL || 'https://krikbuzz-live-4gbq.onrender.com').replace(/\/$/, '');
+const BASE_URL = (
+  process.argv[2] ||
+  process.env.LOADTEST_URL ||
+  'https://krikbuzz-live-4gbq.onrender.com'
+).replace(/\/$/, '');
 const CLIENT_COUNT = Number(process.env.CLIENTS || 50);
-const DURATION_MS = Number(process.env.DURATION_MS || 25000);
+const DURATION_MS = Number(process.env.DURATION_MS || 60000);
 const MATCH_ID = process.env.MATCH_ID || 'demo';
 
 const WS_URL = BASE_URL.replace(/^http/, 'ws');
@@ -36,10 +40,9 @@ async function run() {
   console.log(`Starting from seq=${startSeq} (${demo.runs}/${demo.wickets}, ${demo.overs} ov)`);
 
   const clients = [];
-  const ballArrivals = new Map(); // seq -> { createdAtMs, timestamps: number[] }
+  const ballArrivals = new Map(); // seq -> { createdAtMs, over, ballInOver, isWicket, entries: [{clientId, ts}] }
   let totalErrors = 0;
 
-  // Open all 50 WebSocket connections in parallel.
   const openPromises = Array.from({ length: CLIENT_COUNT }, (_, id) => {
     return new Promise((resolve) => {
       const ws = new WebSocket(`${WS_URL}/ws?matchId=${MATCH_ID}&since=${startSeq}`);
@@ -85,10 +88,15 @@ async function run() {
         if (!ballArrivals.has(msg.seq)) {
           ballArrivals.set(msg.seq, {
             createdAtMs: msg.createdAt ? Date.parse(msg.createdAt) : null,
-            timestamps: [],
+            innings: msg.innings,
+            over: msg.over,
+            ballInOver: msg.ballInOver,
+            isWicket: Boolean(msg.isWicket),
+            extraType: msg.extraType || 'none',
+            entries: [],
           });
         }
-        ballArrivals.get(msg.seq).timestamps.push(receivedAt);
+        ballArrivals.get(msg.seq).entries.push({ clientId: state.id, ts: receivedAt });
       });
 
       ws.on('error', () => {
@@ -110,13 +118,11 @@ async function run() {
   console.log(`Listening for live balls for ${DURATION_MS / 1000}s...`);
   await new Promise((resolve) => setTimeout(resolve, DURATION_MS));
 
-  // Snapshot final seq from server API before closing clients.
   const endMatchesRes = await fetch(`${BASE_URL}/api/matches`);
   const endMatchesData = await endMatchesRes.json();
   const endDemo = endMatchesData.matches.find((m) => m.id === MATCH_ID);
   const endSeq = endDemo ? endDemo.lastSeq : startSeq;
 
-  // Close all sockets cleanly.
   for (const c of clients) {
     try {
       c.ws.close();
@@ -125,24 +131,56 @@ async function run() {
     }
   }
 
-  // Compute metrics across observed balls.
   const observedSeqs = Array.from(ballArrivals.keys()).sort((a, b) => a - b);
-  const spreadMs = []; // last client arrival - first client arrival (clock-skew-free!)
-  const serverToClientMs = []; // client arrival - ball.createdAt (affected by local/server clock skew)
+  const spreadMs = [];
+  const serverToClientMs = [];
+  const deliveriesOver1sFromFirstClient = [];
+  const spikesOver1s = [];
+  const slowClientCounts = new Map();
 
   let totalMissed = 0;
   let totalDuplicates = 0;
   let totalOutOfOrder = 0;
+  let ballsWithSpreadOver1s = 0;
 
   for (const seq of observedSeqs) {
     const entry = ballArrivals.get(seq);
-    const ts = [...entry.timestamps].sort((a, b) => a - b);
-    if (ts.length > 0) {
-      spreadMs.push(ts[ts.length - 1] - ts[0]);
-      if (entry.createdAtMs !== null) {
-        for (const t of ts) {
-          serverToClientMs.push(t - entry.createdAtMs);
-        }
+    const sorted = [...entry.entries].sort((a, b) => a.ts - b.ts);
+    if (sorted.length === 0) continue;
+
+    const firstTs = sorted[0].ts;
+    const lastTs = sorted[sorted.length - 1].ts;
+    const spread = lastTs - firstTs;
+    spreadMs.push(spread);
+
+    const lateForBall = sorted.filter((e) => e.ts - firstTs > 1000);
+    for (const late of lateForBall) {
+      deliveriesOver1sFromFirstClient.push({ seq, clientId: late.clientId, lagMs: late.ts - firstTs });
+      slowClientCounts.set(late.clientId, (slowClientCounts.get(late.clientId) || 0) + 1);
+    }
+
+    if (spread > 1000) {
+      ballsWithSpreadOver1s += 1;
+      // Show top 5 slowest clients on this ball + whether it was a single socket or cluster.
+      const lags = sorted.map((e) => e.ts - firstTs);
+      spikesOver1s.push({
+        seq,
+        innings: entry.innings,
+        over: `${entry.over - 1}.${entry.ballInOver}`,
+        isWicket: entry.isWicket,
+        extraType: entry.extraType,
+        spreadMs: spread,
+        clientsOver1s: lateForBall.length,
+        p50LagMs: percentile(lags, 50),
+        p95LagMs: percentile(lags, 95),
+        maxLagMs: spread,
+        slowestClients: sorted.slice(-5).map((e) => ({ id: e.clientId, lagMs: e.ts - firstTs })),
+      });
+    }
+
+    if (entry.createdAtMs !== null) {
+      for (const e of sorted) {
+        serverToClientMs.push(e.ts - entry.createdAtMs);
       }
     }
   }
@@ -161,13 +199,21 @@ async function run() {
   spreadMs.sort((a, b) => a - b);
   serverToClientMs.sort((a, b) => a - b);
 
-  // Also check if server bowled any seq between startSeq+1 and max observed that NOBODY got
+  // Estimate clock skew conservatively using the fastest delivery seen in this run.
+  const minRawDelta = serverToClientMs.length > 0 ? serverToClientMs[0] : 0;
+  const skewAdjustedOver1s = serverToClientMs.filter((d) => d - minRawDelta > 1000).length;
+
   const gapsInObserved = [];
   for (let i = 1; i < observedSeqs.length; i += 1) {
     if (observedSeqs[i] !== observedSeqs[i - 1] + 1) {
       gapsInObserved.push([observedSeqs[i - 1], observedSeqs[i]]);
     }
   }
+
+  const repeatSlowClients = Array.from(slowClientCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 10)
+    .map(([clientId, count]) => ({ clientId, lateBallCount: count }));
 
   const report = {
     target: BASE_URL,
@@ -185,16 +231,23 @@ async function run() {
     totalDuplicates,
     totalOutOfOrder,
     gapsInObservedSeqs: gapsInObserved,
+    ballsWithSpreadOver1s,
+    deliveriesOver1sFromFirstClient: deliveriesOver1sFromFirstClient.length,
+    deliveriesOver1sRawCreatedAt: serverToClientMs.filter((d) => d > 1000).length,
+    deliveriesOver1sSkewAdjusted: skewAdjustedOver1s,
     fanOutSpreadMs: {
       p50: percentile(spreadMs, 50),
       p95: percentile(spreadMs, 95),
       max: spreadMs[spreadMs.length - 1] || 0,
     },
     createdAtToClientMs_noteClockSkew: {
+      min: minRawDelta,
       p50: percentile(serverToClientMs, 50),
       p95: percentile(serverToClientMs, 95),
       max: serverToClientMs[serverToClientMs.length - 1] || 0,
     },
+    repeatSlowClients,
+    spikesOver1s,
   };
 
   console.log('\n=== LOAD TEST REPORT ===');

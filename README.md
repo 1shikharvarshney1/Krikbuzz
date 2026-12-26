@@ -66,8 +66,10 @@ Helper endpoints used by the UI:
 
 ## Test Logins
 
-- **Fan account:** Sign up from the UI or `POST /api/auth/signup` (always creates `role: "fan"`, even if `"role": "admin"` is sent).
-- **Admin account:** Seeded automatically on server startup from `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env` (never committed to git).
+- **Fan:** `fan@krikbuzz.test` / `demoFan`
+- **Admin:** `admin@krikbuzz.local` / `nahibataunga`
+
+*(New signups via the UI or `POST /api/auth/signup` always receive `role: "fan"`, even if `"role": "admin"` is sent. Admin is seeded on server startup from `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env`.)*
 
 ---
 
@@ -110,11 +112,33 @@ Render's free web service spins down after ~15 minutes without inbound HTTP traf
 
 ## AI Usage Log
 
-All AI code lives in a single file ([server/services/ai.js](file:///c:/Users/shikh/OneDrive/Desktop/AccioJobs/server/services/ai.js)) using Groq's OpenAI-compatible Chat Completions endpoint with `GROQ_MODEL` (default `openai/gpt-oss-20b`), `reasoning_effort: "low"`, and fallbacks on timeout/error/`429`/empty output:
+### Runtime AI (in the app)
+
+All AI code lives in a single file (`server/services/ai.js`) using Groq's OpenAI-compatible Chat Completions endpoint with `GROQ_MODEL` (default `openai/gpt-oss-20b`), `reasoning_effort: "low"`, and fallbacks on timeout/error/`429`/empty output:
 
 1. **Chat Moderation:** Fast local English/Hinglish word list first, then Groq for subtle/creative Hinglish abuse while allowing normal cricket banter. Falls back to the word list if Groq fails.
 2. **Ball Commentary:** Template-first broadcast (never delays the ball). Async single JSON-array Groq call per outcome pattern (max 5 lines), strictly validated for `{batter}`/`{bowler}` placeholders, zero digits, zero invented details, and zero outcome contradictions. Topped up with accurate outcome-only templates (at least 4 distinct lines per outcome, rotated round-robin, never repeating back-to-back). Sent as `type: "commentary"` with the ball's `seq`.
 3. **Ask the Match:** All stats computed in code (`server/services/stats.js`). Predictions and unstored fields are refused before calling Groq. Groq only phrases the exact `FACTS` JSON; `hasOnlyKnownNumbers()` rejects any hallucinated number and falls back to the deterministic answer.
+
+### How AI Was Used to Build This Project
+
+- **What AI generated:**
+  - Server architecture, Express routes, Mongoose models (`User`, `Match`, `Ball`, `Prediction`, `ChatMessage`), JWT + bcryptjs auth middleware, rate limiter, pure cricket rules/scorecard engine, simulator, WebSocket replay hub (`ws`), prediction scoring, deterministic Ask the Match stats/guards, and single-file Groq AI integration (`server/services/ai.js`).
+  - React (Vite) mobile-first frontend (`client/src/*`), including scoreboard, ball feed, scorecard tables, predictions, leaderboard, chat, Ask the Match, auth modal, and WS reconnect/network-drop hook.
+  - Automated unit/contract tests (`tests/*.test.js`), 50-client WS load test (`loadtest/ws-loadtest.js`), Render config (`render.yaml`), and docs (`README.md`, `ARCHITECTURE.md`, `NOTES.md`).
+- **What was actually checked in this repo/session:**
+  - `npm test`: `16/16` passing tests using `mongodb-memory-server` and mocked `fetch` (covering auth roles, `simulate` permissions, `balls` replay, WS replay-before-live, TTL & unique indexes, strike rotation/scorecard, prediction lock after a wide, chat `422`/`429`, 4 Ask questions, commentary validator for the 3 real bad lines, and 4+ rotating template lines across all 15 outcomes).
+  - `npm --prefix client run build`: production Vite build succeeded.
+  - Live WebSocket load tests (`loadtest/ws-loadtest.js`) against `https://krikbuzz-live-4gbq.onrender.com`: two 25s runs and three 60s runs (all real outputs recorded below).
+  - Items **not** verified here are listed explicitly under *Explicitly Untested in This Environment*.
+- **Real bugs caught and fixed (see `NOTES.md` for full details):**
+  1. Deprecated Groq model `llama-3.1-8b-instant` replaced with `openai/gpt-oss-20b` (`reasoning_effort: "low"` + higher `max_completion_tokens`).
+  2. Render production build needed `npm --prefix client install --include=dev` so Vite devDependencies install.
+  3. Mobile tab bar changed from equal-width 5-column grid to scrollable flex row so `"Scorecard"` doesn't clip.
+  4. Live AI commentary hallucinated/contradicted outcomes (`"nudges a single to the boundary"`, `"whistles over square leg"`, no-ball `"no runs to be scored"`) — fixed with stricter prompt + `FORBIDDEN_DETAIL_PATTERNS` + `contradictsOutcome()`.
+  5. Repeated commentary lines when Groq returned fewer than 4 valid lines — fixed with 4+ rotating outcome-only template lines per outcome topped up into each pool with zero extra Groq calls.
+  6. Automated `390×844` Chrome check blocked because `DevToolsActivePort` was unavailable on this machine (still open).
+  7. Clock skew between local test machine and Render made `createdAtToClientMs` negative — added `fanOutSpreadMs` and skew-adjusted over-1s counts.
 
 ---
 
@@ -122,74 +146,26 @@ All AI code lives in a single file ([server/services/ai.js](file:///c:/Users/shi
 
 Executed via `node loadtest/ws-loadtest.js https://krikbuzz-live-4gbq.onrender.com`.
 
-### Latest Run — After Final Redeploy (`2026-12-26T06:38:10.932Z`)
+### 60-Second Investigation — 3 Consecutive Runs (No Server Code Changed)
 
-```json
-{
-  "target": "https://krikbuzz-live-4gbq.onrender.com",
-  "timestamp": "2026-12-26T06:38:10.932Z",
-  "clientsRequested": 50,
-  "clientsConnected": 50,
-  "wsErrors": 0,
-  "durationSeconds": 25,
-  "startSeq": 3903,
-  "endSeq": 3914,
-  "ballsObserved": 11,
-  "seqRange": "3904..3914",
-  "totalExpectedDeliveries": 550,
-  "totalMissedBalls": 0,
-  "totalDuplicates": 0,
-  "totalOutOfOrder": 0,
-  "gapsInObservedSeqs": [],
-  "fanOutSpreadMs": {
-    "p50": 27,
-    "p95": 2437,
-    "max": 2437
-  },
-  "createdAtToClientMs_noteClockSkew": {
-    "p50": -143,
-    "p95": 1578,
-    "max": 3065
-  }
-}
-```
+| Run | Timestamp (UTC) | Balls | Deliveries | Missed / Dup / OOO | Spread p50 / p95 / max | Spread > 1s | Raw `createdAt` > 1s | Skew-adj > 1s |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | `2026-12-26T07:01:04.247Z` | 24 (`4441..4464`) | 1200 | `0 / 0 / 0` | `32 / 215 / 310 ms` | `0` (`0` balls) | `0` | `0` |
+| 2 | `2026-12-26T07:02:13.312Z` | 25 (`4468..4492`) | 1250 | `0 / 0 / 0` | `35 / 307 / 522 ms` | `0` (`0` balls) | `2` | `5` |
+| 3 | `2026-12-26T07:03:38.670Z` | 25 (`4502..4526`) | 1250 | `0 / 0 / 0` | `27 / 40 / 1352 ms` | `4` (`1` ball) | `4` | `4` |
 
-- **50/50** clients connected cleanly with **0 errors**.
-- **550/550** expected ball deliveries received: **0 missed**, **0 duplicates**, **0 out of order**, **0 gaps**.
-- **Fan-out spread** (1st → 50th client receiving the same ball, clock-skew-free): **p50 `27 ms`**, **p95 `2437 ms`**, **max `2437 ms`** (at least one tail spike occurred over the public network / Render free tier).
-- **Caveat on `createdAtToClientMs`:** p50 is negative (`-143 ms`) because the local test machine's clock lags Render's server clock; use `fanOutSpreadMs` for clock-skew-free fan-out timing.
+**Totals across 3 runs:** `74` balls, `3,700 / 3,700` deliveries (`0` missed, `0` duplicates, `0` out-of-order, `0` gaps), `50/50` clients connected with `0` errors in every run.
 
-### Previous Run (`2026-12-26T06:31:50.253Z`)
+**Evidence observed:**
+- Run 1 crossed an innings break (`startSeq: 4440`, `20.0 ov`) with **`0` deliveries > 1 s** and max spread **`310 ms`**.
+- Run 2 had tight fan-out spread (max **`522 ms`**, `0` deliveries > 1 s from first client), yet `createdAtToClientMs` reached **`1059 ms`** (`2` raw / `5` skew-adjusted > 1 s). In `server/services/simulator.js`, `Ball.create()` stamps `createdAt` before the MongoDB Atlas write round-trip completes, so an Atlas write pause inflates `createdAtToClientMs` even when WS fan-out itself is fast.
+- Run 3 had one spike over 1 s spread on the **very first ball (`seq 4502`, over `9.4`, normal delivery — no wicket, no extra, not end of over)** right after opening 50 simultaneous WSS connections: `p50LagMs = 507 ms`, `p95LagMs = 1328 ms`, `maxLagMs = 1352 ms`, with 4 clients (`#2, #5, #31, #28`) clustered at `1325–1352 ms`. Every remaining ball (`4503..4526`) had tight spread (`p50 = 27 ms`, `p95 = 40 ms`).
+- No client ID was repeatedly slow across runs (`repeatSlowClients` had count `1` each).
+- Code observation (not yet changed): `server/services/wsHub.js` calls `JSON.stringify(msg)` once per client for `type: "ball"` instead of once per broadcast, which is minor CPU at 50 clients (not the cause of a 1.3s stepped delay).
 
-```json
-{
-  "target": "https://krikbuzz-live-4gbq.onrender.com",
-  "timestamp": "2026-12-26T06:31:50.253Z",
-  "clientsRequested": 50,
-  "clientsConnected": 50,
-  "wsErrors": 0,
-  "durationSeconds": 25,
-  "startSeq": 3751,
-  "endSeq": 3762,
-  "ballsObserved": 10,
-  "seqRange": "3752..3761",
-  "totalExpectedDeliveries": 500,
-  "totalMissedBalls": 0,
-  "totalDuplicates": 0,
-  "totalOutOfOrder": 0,
-  "gapsInObservedSeqs": [],
-  "fanOutSpreadMs": {
-    "p50": 4,
-    "p95": 90,
-    "max": 90
-  },
-  "createdAtToClientMs_noteClockSkew": {
-    "p50": -101,
-    "p95": -51,
-    "max": -47
-  }
-}
-```
+### Earlier 25-Second Runs
 
-- **50/50** clients connected, **500/500** deliveries received (**0 missed**, **0 duplicates**, **0 out of order**), fan-out spread **p50 `4 ms`**, **p95 `90 ms`**, **max `90 ms`**.
-- Note: `seq 3762` was bowled right during the closing `GET /api/matches` snapshot after the 25-second listen window ended.
+- `2026-12-26T06:38:10.932Z` (after redeploy): `50/50` connected, `11` balls (`3904..3914`), `550/550` deliveries (`0` missed, `0` dup, `0` OOO), spread **p50 `27 ms` / p95 `2437 ms` / max `2437 ms`**, `createdAtToClientMs` **p50 `-143 ms` / p95 `1578 ms` / max `3065 ms`**.
+- `2026-12-26T06:31:50.253Z`: `50/50` connected, `10` balls (`3752..3761`; `3762` bowled during closing snapshot), `500/500` deliveries (`0` missed, `0` dup, `0` OOO), spread **p50 `4 ms` / p95 `90 ms` / max `90 ms`**, `createdAtToClientMs` **p50 `-101 ms` / p95 `-51 ms` / max `-47 ms`**.
+
+*Caveat:* All `createdAtToClientMs` values show clock skew (negative minimums `-135 ms` to `-143 ms`) because the local test machine's clock lags Render's server clock.
