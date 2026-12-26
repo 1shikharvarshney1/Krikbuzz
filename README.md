@@ -120,7 +120,46 @@ All AI code lives in a single file ([server/services/ai.js](file:///c:/Users/shi
 
 ## Real Load Test Results (Live Render URL)
 
-Executed on `2026-12-26T06:31:50.253Z` via `node loadtest/ws-loadtest.js https://krikbuzz-live-4gbq.onrender.com`:
+Executed via `node loadtest/ws-loadtest.js https://krikbuzz-live-4gbq.onrender.com`.
+
+### Latest Run — After Final Redeploy (`2026-12-26T06:38:10.932Z`)
+
+```json
+{
+  "target": "https://krikbuzz-live-4gbq.onrender.com",
+  "timestamp": "2026-12-26T06:38:10.932Z",
+  "clientsRequested": 50,
+  "clientsConnected": 50,
+  "wsErrors": 0,
+  "durationSeconds": 25,
+  "startSeq": 3903,
+  "endSeq": 3914,
+  "ballsObserved": 11,
+  "seqRange": "3904..3914",
+  "totalExpectedDeliveries": 550,
+  "totalMissedBalls": 0,
+  "totalDuplicates": 0,
+  "totalOutOfOrder": 0,
+  "gapsInObservedSeqs": [],
+  "fanOutSpreadMs": {
+    "p50": 27,
+    "p95": 2437,
+    "max": 2437
+  },
+  "createdAtToClientMs_noteClockSkew": {
+    "p50": -143,
+    "p95": 1578,
+    "max": 3065
+  }
+}
+```
+
+- **50/50** clients connected cleanly with **0 errors**.
+- **550/550** expected ball deliveries received: **0 missed**, **0 duplicates**, **0 out of order**, **0 gaps**.
+- **Fan-out spread** (1st → 50th client receiving the same ball, clock-skew-free): **p50 `27 ms`**, **p95 `2437 ms`**, **max `2437 ms`** (at least one tail spike occurred over the public network / Render free tier).
+- **Caveat on `createdAtToClientMs`:** p50 is negative (`-143 ms`) because the local test machine's clock lags Render's server clock; use `fanOutSpreadMs` for clock-skew-free fan-out timing.
+
+### Previous Run (`2026-12-26T06:31:50.253Z`)
 
 ```json
 {
@@ -152,8 +191,5 @@ Executed on `2026-12-26T06:31:50.253Z` via `node loadtest/ws-loadtest.js https:/
 }
 ```
 
-- **50/50** clients connected cleanly with **0 errors**.
-- **500/500** expected ball deliveries received: **0 missed**, **0 duplicates**, **0 out of order**, **0 gaps**.
-- **Fan-out spread** (time between 1st and 50th client receiving the same ball, clock-skew-free): **p50 `4 ms`**, **p95 `90 ms`**, **max `90 ms`**.
-- **Caveat on `createdAtToClientMs`:** Values are negative (`-101 ms` p50) because the local test machine's clock is slightly behind Render's server clock. Use `fanOutSpreadMs` for accurate delivery consistency.
+- **50/50** clients connected, **500/500** deliveries received (**0 missed**, **0 duplicates**, **0 out of order**), fan-out spread **p50 `4 ms`**, **p95 `90 ms`**, **max `90 ms`**.
 - Note: `seq 3762` was bowled right during the closing `GET /api/matches` snapshot after the 25-second listen window ended.
