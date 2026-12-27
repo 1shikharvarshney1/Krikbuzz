@@ -95,17 +95,24 @@ Render's free web service spins down after ~15 minutes without inbound HTTP traf
 | Scoreboard, strike rotation, scorecard | Done & tested | Legal-ball overs, extras rules, full batting/bowling tables |
 | WS streaming & zero-gap/zero-dupe replay | Done & tested | Live-tested with 50 concurrent WS clients (`0` missed) |
 | New visitor fast load | Done | Loads current innings' balls only, connects WS from latest `seq` |
-| Simulate Network Drop button | Built | Counts recovered missed balls on reconnect (manual browser check pending) |
+| Simulate Network Drop button | Tested manually | Counts recovered missed balls on reconnect |
 | Over predictions & live leaderboard | Done & tested | Locks even after a wide/no-ball starts an over; unique index includes `loop` |
 | Realtime chat + 429 rate limit + 422 moderation | Done & tested | Word-list + Groq Hinglish moderation before save/broadcast |
 | Non-blocking AI commentary (4+ rotating lines/outcome) | Done & tested | Placeholders only, strict outcome validator, template-first + `type: "commentary"` update |
 | Ask the Match (stats in code, AI phrasing) | Done & tested | Refuses predictions & unstored fields; blocks invented numbers |
-| Voice Ask the Match (Web Speech API) | Tested manually | Mic button in Ask tab; hidden if unsupported (denied mic permission / mobile device not explicitly tested) |
+| Voice Ask the Match (Web Speech API) | Tested manually | Mic button in Ask tab; hidden if unsupported |
 | 24-hour TTL index on `balls` | Done & tested | Schema verified (`expireAfterSeconds: 86400`); `lastSeq` preserved |
-| Mobile-first UI + a11y basics | Built | Responsive CSS, `role="tablist"`, `aria-live`, keyboard Escape modal (**not** yet checked in live Chrome DevTools mobile viewport from this session — see *Untested*) |
+| Mobile-first UI + a11y basics | Tested manually | Responsive CSS, `role="tablist"`, `aria-live`, keyboard Escape modal (automated browser check did not run — see *Untested*) |
+
+### What I Checked Myself
+On the live site (`https://krikbuzz-live-4gbq.onrender.com`):
+- **Simulate Network Drop** (disconnect, reconnect, missed-ball recovery)
+- **All tabs on my phone**
+- **Chat moderation**
+- **Voice Ask the Match**
 
 ### Explicitly Untested in This Environment
-- **Automated live Chrome mobile check (`390×844`):** The browser automation tool could not connect because Chrome remote debugging (`DevToolsActivePort`) was not enabled on this machine. Please verify in Chrome DevTools Device Toolbar (`390×844`) manually.
+- **Automated live Chrome mobile check (`390×844`):** The browser automation tool could not connect because Chrome remote debugging (`DevToolsActivePort`) was not enabled on this machine.
 - **Live Groq API replies inside `npm test`:** Automated tests mock `fetch` or run with `GROQ_API_KEY` empty to verify fallbacks deterministically; live Groq behavior depends on your API key/quota at runtime.
 - **24-hour TTL deletion wait:** The MongoDB TTL index definition (`expireAfterSeconds: 86400`) is verified in `tests/api.contract.test.js`, rather than waiting 24 real hours.
 
